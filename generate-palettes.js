@@ -41,23 +41,34 @@ function dedup(colors, thresh = DEDUP_THRESH) {
  * k-means++ color clustering on raw RGBA pixel data.
  * Returns up to k colors sorted by cluster weight (most dominant first).
  */
-function kMeans(data, k) {
+function kMeans(data, k, focusCenter = false) {
   const px = [];
+  const mid = (CANVAS_SIZE - 1) / 2;
+  const maxDist = Math.sqrt(mid * mid + mid * mid) || 1;
   for (let i = 0; i < data.length; i += 4) {
     if (data[i + 3] <= 20) continue;
-    px.push([data[i], data[i+1], data[i+2]]);
+    let weight = 1;
+    if (focusCenter) {
+      const idx = i / 4;
+      const x = idx % CANVAS_SIZE;
+      const y = Math.floor(idx / CANVAS_SIZE);
+      const dx = x - mid, dy = y - mid;
+      const dist = Math.sqrt(dx*dx + dy*dy) / maxDist;
+      weight = 1 + Math.max(0, 1 - dist) * 2.2;
+    }
+    px.push({ rgb: [data[i], data[i+1], data[i+2]], weight });
   }
   if (!px.length) return [];
 
   // k-means++ seeding
-  let C = [px[Math.floor(Math.random() * px.length)]];
+  let C = [px[Math.floor(Math.random() * px.length)].rgb];
   while (C.length < k) {
-    const ds = px.map(p => Math.min(...C.map(c => dist2(p, c))));
+    const ds = px.map(p => Math.min(...C.map(c => dist2(p.rgb, c))) * p.weight);
     const sum = ds.reduce((a, b) => a + b, 0);
     let r = Math.random() * sum;
     for (let i = 0; i < px.length; i++) {
       r -= ds[i];
-      if (r <= 0) { C.push(px[i]); break; }
+      if (r <= 0) { C.push(px[i].rgb); break; }
     }
   }
 
@@ -66,25 +77,26 @@ function kMeans(data, k) {
     const cl = Array.from({ length: k }, () => []);
     for (const p of px) {
       let best = 0, bd = 1e9;
-      C.forEach((c, j) => { const v = dist2(p, c); if (v < bd) { bd = v; best = j; } });
+      C.forEach((c, j) => { const v = dist2(p.rgb, c); if (v < bd) { bd = v; best = j; } });
       cl[best].push(p);
     }
     let changed = false;
     C = C.map((c, j) => {
       if (!cl[j].length) return c;
-      const n = [0, 1, 2].map(i => Math.round(cl[j].reduce((s, p) => s + p[i], 0) / cl[j].length));
+      const tw = cl[j].reduce((s, p) => s + p.weight, 0) || 1;
+      const n = [0, 1, 2].map(i => Math.round(cl[j].reduce((s, p) => s + p.rgb[i] * p.weight, 0) / tw));
       if (n.some((v, i) => v !== c[i])) changed = true;
       return n;
     });
     if (!changed) break;
   }
 
-  // weight clusters by pixel count
+  // weight clusters by pixel weight
   const weights = new Array(k).fill(0);
   for (const p of px) {
     let best = 0, bd = 1e9;
-    C.forEach((c, j) => { const v = dist2(p, c); if (v < bd) { bd = v; best = j; } });
-    weights[best]++;
+    C.forEach((c, j) => { const v = dist2(p.rgb, c); if (v < bd) { bd = v; best = j; } });
+    weights[best] += p.weight;
   }
 
   return C
@@ -103,7 +115,7 @@ async function extractPalette(url) {
   const img = await loadImage(url);
   ctx.drawImage(img, 0, 0, CANVAS_SIZE, CANVAS_SIZE);
   const { data } = ctx.getImageData(0, 0, CANVAS_SIZE, CANVAS_SIZE);
-  const raw = kMeans(data, PALETTE_SIZE);
+  const raw = kMeans(data, PALETTE_SIZE, true);
   return dedup(raw);
 }
 
